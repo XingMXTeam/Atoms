@@ -85,7 +85,7 @@ export function ModelAccessFields({
         </div>
       ) : (
         <p className="text-xs leading-5 text-zinc-500">
-          后续修改和「继续」不会使用平台模型。填写你自己的密钥后才会调用模型。
+          演示额度用完后的再次生成，以及「继续」和后续修改，都使用这里的密钥。调用失败时不会改用平台密钥。
         </p>
       )}
 
@@ -153,7 +153,7 @@ export function ModelAccessFields({
         </div>
       ) : (
         <p className="text-xs leading-5 text-zinc-500">
-          演示额度用完后请改用自己的 API Key，或选择演示回放。清除 Cookie 会换一个新设备号，但不能绕过人机验证和全站额度，也不能算作防刷。
+          演示额度用完后，请到设置页填写自己的 API Key，或改用演示回放。清除 Cookie 会换一个新设备号，但不能绕过人机验证和全站额度，也不能算作防刷。
         </p>
       )}
     </fieldset>
@@ -161,10 +161,18 @@ export function ModelAccessFields({
 }
 
 export function draftCredentials(draft: ByokDraft) {
+  if (draft.provider === "openai") {
+    return credentialsFromFields({
+      provider: draft.provider,
+      apiKey: draft.apiKey,
+      baseUrl: draft.baseUrl,
+      model: draft.model,
+    });
+  }
+  // The form keeps OpenAI defaults on the draft even while Gemini is selected.
+  // Sending them would make a Gemini key look invalid.
   return credentialsFromFields({
-    provider: draft.provider,
+    provider: "gemini",
     apiKey: draft.apiKey,
-    baseUrl: draft.baseUrl,
-    model: draft.model,
   });
 }

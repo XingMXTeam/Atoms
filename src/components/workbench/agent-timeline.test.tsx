@@ -1,7 +1,15 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentEventRecord } from "@/lib/agents/events";
+import { writeByokSession } from "@/components/billing/byok-session";
+import { writePendingAccess } from "@/components/billing/pending-access";
 import { AgentTimeline } from "./agent-timeline";
+
+const routerPush = vi.hoisted(() => vi.fn());
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: routerPush }),
+}));
 
 class MockEventSource {
   static current: MockEventSource;
@@ -24,6 +32,8 @@ class MockEventSource {
 
 afterEach(() => {
   cleanup();
+  routerPush.mockClear();
+  window.sessionStorage.clear();
   vi.unstubAllGlobals();
 });
 
@@ -172,6 +182,136 @@ describe("AgentTimeline QA stream", () => {
     await waitFor(() =>
       expect(onRunIdChange).toHaveBeenCalledWith("run-auto-heal-2"),
     );
+    expect(routerPush).not.toHaveBeenCalled();
     expect(screen.getByTestId("ux-banner-auto-repair").textContent).toContain("自动触发工程师修复");
+  });
+
+  it("does not render inline model access fields above follow-up", () => {
+    vi.stubGlobal("EventSource", MockEventSource);
+    render(
+      <AgentTimeline projectId="project-1" initialRunId="run-1" initialRunStatus="completed" />,
+    );
+    expect(screen.queryByText("模型来源")).toBeNull();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByLabelText("API Key")).toBeNull();
+    expect(screen.getByTestId("follow-up-form")).toBeTruthy();
+  });
+
+  it("opens settings when 继续 is refused and this tab has no key", async () => {
+    window.history.pushState({}, "", "/projects/project-1?run=run-1");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 402,
+        json: async () => ({
+          code: "byok_required",
+          messageZh: "请到设置页填写密钥",
+          replayAvailable: false,
+        }),
+      }),
+    );
+    render(
+      <AgentTimeline
+        projectId="project-1"
+        initialRunId="run-1"
+        initialRunStatus="interrupted"
+      />,
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+
+    await waitFor(() => expect(routerPush).toHaveBeenCalledTimes(1));
+    expect(routerPush).toHaveBeenCalledWith(
+      `/settings?return=${encodeURIComponent("/projects/project-1?run=run-1")}`,
+    );
+    const pending = JSON.parse(window.sessionStorage.getItem("atoms.pending.access") ?? "{}") as {
+      kind?: string;
+      apiKey?: string;
+    };
+    expect(pending.kind).toBe("continue");
+    expect(pending.apiKey).toBeUndefined();
+  });
+
+  it("keeps 继续 on the workbench when a session key is already stored", async () => {
+    writeByokSession({ kind: "gemini", apiKey: "gemini-key-123456" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 402,
+        json: async () => ({
+          code: "byok_required",
+          messageZh: "请到设置页填写密钥",
+          replayAvailable: false,
+        }),
+      }),
+    );
+    render(
+      <AgentTimeline
+        projectId="project-1"
+        initialRunId="run-1"
+        initialRunStatus="interrupted"
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("ux-banner-interrupted").textContent).toContain("设置页"),
+    );
+    expect(routerPush).not.toHaveBeenCalled();
+  });
+
+  it("restores a follow-up draft after returning from settings", async () => {
+    vi.stubGlobal("EventSource", MockEventSource);
+    writePendingAccess({
+      returnTo: "/projects/project-1?run=run-1",
+      kind: "follow-up",
+      prompt: "把标题改成蓝色",
+    });
+    render(
+      <AgentTimeline
+        projectId="project-1"
+        initialRunId="run-1"
+        initialRunStatus="completed"
+      />,
+    );
+
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("textbox", { name: "后续需求" }) as HTMLTextAreaElement).value,
+      ).toBe("把标题改成蓝色"),
+    );
+  });
+
+  it("does not open settings when automatic repair is refused", async () => {
+    vi.stubGlobal("EventSource", MockEventSource);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 402,
+        json: async () => ({
+          code: "byok_required",
+          messageZh: "请到设置页填写密钥",
+          replayAvailable: false,
+        }),
+      }),
+    );
+    render(
+      <AgentTimeline
+        projectId="project-auto"
+        initialRunId="run-1"
+        initialRunStatus="completed"
+        autoRepairRequest={{ id: 4, prompt: "自动修复预览错误" }}
+      />,
+    );
+
+    await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalled());
+    expect(routerPush).not.toHaveBeenCalled();
   });
 });

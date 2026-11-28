@@ -32,7 +32,7 @@ export function selectStreamProvider(input: {
         ok: false,
         status: 401,
         messageZh:
-          "这次运行需要你的 API Key，但请求里没有带上。请重新填写密钥后再试。平台密钥不会被用作备用。",
+          "这次运行需要你的 API Key，但请求里没有带上。请到设置页重新填写密钥后再试。平台密钥不会被用作备用。",
       };
     }
     return {

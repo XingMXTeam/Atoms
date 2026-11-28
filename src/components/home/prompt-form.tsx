@@ -3,13 +3,13 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { byokHeaders, TURNSTILE_TOKEN_HEADER } from "@/lib/llm/byok";
+import { readByokSession } from "@/components/billing/byok-session";
 import {
-  draftCredentials,
-  EMPTY_BYOK_DRAFT,
-  ModelAccessFields,
-  type ByokDraft,
-} from "@/components/billing/model-access-fields";
-import { writeByokSession } from "@/components/billing/byok-session";
+  readPendingAccess,
+  shouldOpenSettings,
+  stageSettingsVisit,
+  writePendingAccess,
+} from "@/components/billing/pending-access";
 import { TurnstileWidget } from "@/components/billing/turnstile-widget";
 import { ExampleCards } from "./example-cards";
 
@@ -32,11 +32,28 @@ export function PromptForm({ initialPrompt = "" }: PromptFormProps) {
   const [prompt, setPrompt] = useState(initialPrompt);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [mode, setMode] = useState<"demo" | "byok">("demo");
-  const [draft, setDraft] = useState<ByokDraft>(EMPTY_BYOK_DRAFT);
-  const [replayAvailable, setReplayAvailable] = useState(false);
+  const [accessReady, setAccessReady] = useState(false);
+  const [hasByok, setHasByok] = useState(false);
   const [turnstileSiteKey, setTurnstileSiteKey] = useState("");
   const [turnstileToken, setTurnstileToken] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      setHasByok(Boolean(readByokSession()));
+      const pendingAccess = readPendingAccess();
+      if (pendingAccess?.kind === "initial" && pendingAccess.prompt) {
+        setPrompt(pendingAccess.prompt);
+        writePendingAccess(null);
+      }
+      setAccessReady(true);
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -53,23 +70,15 @@ export function PromptForm({ initialPrompt = "" }: PromptFormProps) {
   }, []);
 
   const trimmed = prompt.trim();
-  const turnstileRequired = mode === "demo" && turnstileSiteKey.length > 0;
-  const canSubmit =
-    trimmed.length > 0 && !pending && (!turnstileRequired || turnstileToken.length > 0);
+  const showTurnstile = accessReady && !hasByok && turnstileSiteKey.length > 0;
+  const canSubmit = trimmed.length > 0 && !pending;
 
-  async function submit(useReplay: boolean) {
+  async function submit() {
     if (!trimmed || pending) return;
-    const credentials = mode === "byok" ? draftCredentials(draft) : null;
-    if (mode === "byok" && !credentials) {
-      setError("请完整填写你的 API Key。Gemini 只需密钥；OpenAI 兼容接口还需要 Base URL 和模型名。");
-      return;
-    }
-
+    const credentials = readByokSession();
     setPending(true);
     setError(null);
-
-    if (credentials) writeByokSession(credentials);
-    else writeByokSession(null);
+    let leaving = false;
 
     try {
       const response = await fetch("/api/projects", {
@@ -77,39 +86,54 @@ export function PromptForm({ initialPrompt = "" }: PromptFormProps) {
         headers: {
           "Content-Type": "application/json",
           ...(credentials ? byokHeaders(credentials) : {}),
-          ...(mode === "demo" && turnstileToken
+          ...(!credentials && turnstileToken
             ? { [TURNSTILE_TOKEN_HEADER]: turnstileToken }
             : {}),
         },
-        body: JSON.stringify({
-          prompt: trimmed,
-          ...(useReplay ? { useReplay: true } : {}),
-        }),
+        body: JSON.stringify({ prompt: trimmed }),
       });
 
       const data = (await response.json()) as CreateResponse;
 
       if (!response.ok || !data.projectId || !data.runId) {
-        setReplayAvailable(data.replayAvailable === true);
+        if (
+          shouldOpenSettings({
+            code: data.code,
+            hasByokSession: Boolean(credentials),
+          })
+        ) {
+          leaving = true;
+          router.push(
+            stageSettingsVisit({
+              kind: "initial",
+              prompt: trimmed,
+              replayAvailable: data.replayAvailable === true,
+              messageZh: data.messageZh,
+            }),
+          );
+          return;
+        }
         setError(data.messageZh ?? "创建失败，请稍后重试");
-        setPending(false);
         return;
       }
 
+      writePendingAccess(null);
       const params = new URLSearchParams({ run: data.runId });
       if (data.label === "演示回放" || data.mode === "replay") {
         params.set("provider", "replay");
       }
+      leaving = true;
       router.push(`/projects/${data.projectId}?${params.toString()}`);
     } catch {
       setError("网络异常，请检查连接后重试");
-      setPending(false);
+    } finally {
+      if (!leaving) setPending(false);
     }
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    void submit(false);
+    void submit();
   }
 
   return (
@@ -134,18 +158,7 @@ export function PromptForm({ initialPrompt = "" }: PromptFormProps) {
           className="atoms-focus-ring w-full resize-y rounded-2xl border border-zinc-200 bg-white/95 px-4 py-3 text-base text-zinc-900 shadow-sm transition placeholder:text-zinc-400 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-950/95 dark:text-zinc-50 dark:placeholder:text-zinc-400 dark:hover:border-zinc-700"
         />
 
-        <ModelAccessFields
-          mode={mode}
-          onModeChange={(next) => {
-            setMode(next);
-            setError(null);
-            setReplayAvailable(false);
-          }}
-          draft={draft}
-          onDraftChange={setDraft}
-        />
-
-        {turnstileRequired ? (
+        {showTurnstile ? (
           <TurnstileWidget siteKey={turnstileSiteKey} onToken={setTurnstileToken} />
         ) : null}
 
@@ -159,9 +172,7 @@ export function PromptForm({ initialPrompt = "" }: PromptFormProps) {
               请先输入应用需求，或点击下方示例卡片快速填入
             </span>
           ) : (
-            <span className="text-sm text-zinc-500">
-              平台演示极有限 · 自己的密钥用于正式生成 · ⌘/Ctrl + Enter
-            </span>
+            <span className="text-sm text-zinc-500">⌘/Ctrl + Enter</span>
           )}
           <button
             type="submit"
@@ -171,16 +182,6 @@ export function PromptForm({ initialPrompt = "" }: PromptFormProps) {
             {pending ? "创建中…" : "开始生成"}
           </button>
         </div>
-        {replayAvailable ? (
-          <button
-            type="button"
-            onClick={() => void submit(true)}
-            disabled={pending || trimmed.length === 0}
-            className="atoms-focus-ring self-start text-sm font-medium text-zinc-700 underline-offset-4 hover:underline dark:text-zinc-300"
-          >
-            改用演示回放
-          </button>
-        ) : null}
       </form>
 
       <ExampleCards onSelect={setPrompt} />
