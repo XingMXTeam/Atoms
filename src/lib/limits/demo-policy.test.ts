@@ -32,6 +32,7 @@ describe("decidePlatformAccess", () => {
       expect(decision.code).toBe("demo_exhausted");
       expect(decision.replayAvailable).toBe(true);
       expect(decision.messageZh).toMatch(/API Key/);
+      expect(decision.messageZh).toMatch(/设置/);
     }
   });
 
@@ -41,6 +42,7 @@ describe("decidePlatformAccess", () => {
     if (!decision.ok) {
       expect(decision.code).toBe("byok_required");
       expect(decision.replayAvailable).toBe(false);
+      expect(decision.messageZh).toMatch(/设置/);
     }
   });
 
@@ -66,14 +68,20 @@ describe("decidePlatformAccess", () => {
     });
     expect(daily.ok).toBe(false);
     expect(monthly.ok).toBe(false);
-    if (!daily.ok) expect(daily.code).toBe("platform_budget");
+    if (!daily.ok) {
+      expect(daily.code).toBe("platform_budget");
+      expect(daily.messageZh).toMatch(/设置/);
+    }
     if (!monthly.ok) expect(monthly.replayAvailable).toBe(true);
   });
 
   it("requires turnstile only when the call would use platform keys", () => {
     const blocked = decidePlatformAccess({ ...base, turnstileOk: false });
     expect(blocked.ok).toBe(false);
-    if (!blocked.ok) expect(blocked.code).toBe("turnstile_required");
+    if (!blocked.ok) {
+      expect(blocked.code).toBe("turnstile_required");
+      expect(blocked.messageZh).toMatch(/设置/);
+    }
 
     expect(decidePlatformAccess({ ...base, providerMode: "mock", turnstileOk: false })).toEqual({
       ok: true,

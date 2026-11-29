@@ -25,16 +25,16 @@ export type DemoDecision =
     };
 
 export const DEMO_EXHAUSTED_MESSAGE_ZH =
-  "免费演示已用完：每位访客只能使用平台模型完整生成 1 次，继续修改必须使用你自己的 API Key。请粘贴 Gemini 或 OpenAI 兼容接口的密钥，或改用演示回放。重置 Cookie 不能可靠绕过此限制。";
+  "免费演示已用完：每位访客只能使用平台模型完整生成 1 次。请到设置页填写你自己的 API Key，或改用演示回放。重置 Cookie 不能可靠绕过此限制。";
 
 export const PLATFORM_BUDGET_MESSAGE_ZH =
-  "平台演示的全站额度已用完，本次不会调用平台模型。请粘贴你自己的 API Key，或改用演示回放。";
+  "平台演示的全站额度已用完，本次不会调用平台模型。请到设置页填写你自己的 API Key，或改用演示回放。";
 
 export const BYOK_REQUIRED_MESSAGE_ZH =
-  "继续生成和后续修改不能使用平台模型。请填写你自己的 Gemini API Key，或 OpenAI 兼容接口的 Base URL、API Key 和模型名。";
+  "继续生成和后续修改不能使用平台模型。请到设置页填写你自己的 Gemini API Key，或 OpenAI 兼容接口的 Base URL、API Key 和模型名。";
 
 export const TURNSTILE_REQUIRED_MESSAGE_ZH =
-  "请先完成人机验证，再使用平台演示。你也可以改为粘贴自己的 API Key。";
+  "请先完成人机验证，再使用平台演示。你也可以到设置页填写自己的 API Key。";
 
 export type PlatformAccessInput = {
   kind: "initial" | "continue";

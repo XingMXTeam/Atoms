@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   parseSseChunk,
@@ -13,13 +14,13 @@ import {
 } from "@/lib/agents/timing";
 import { byokHeaders } from "@/lib/llm/byok";
 import { openRunStream, type RunStream } from "@/lib/http/run-stream";
+import { readByokSession } from "@/components/billing/byok-session";
 import {
-  draftCredentials,
-  EMPTY_BYOK_DRAFT,
-  ModelAccessFields,
-  type ByokDraft,
-} from "@/components/billing/model-access-fields";
-import { readByokSession, writeByokSession } from "@/components/billing/byok-session";
+  readPendingAccess,
+  shouldOpenSettings,
+  stageSettingsVisit,
+  writePendingAccess,
+} from "@/components/billing/pending-access";
 import { AgentCard, type AgentCardModel, type AgentCardStatus } from "./agent-card";
 import { FollowUpForm } from "./follow-up-form";
 import { QaTimelineCard } from "./qa-timeline-card";
@@ -203,6 +204,7 @@ export function AgentTimeline({
   onTitleChange,
   autoRepairRequest,
 }: AgentTimelineProps) {
+  const router = useRouter();
   const [runId, setRunId] = useState(initialRunId);
   const initialStatus = (initialRunStatus as RunStatus) || "running";
   const [runStatus, setRunStatus] = useState<RunStatus>(initialStatus);
@@ -221,7 +223,7 @@ export function AgentTimeline({
       : null,
   );
   const sourceRef = useRef<RunStream | null>(null);
-  const [byokDraft, setByokDraft] = useState<ByokDraft>(EMPTY_BYOK_DRAFT);
+  const [followUpSeed, setFollowUpSeed] = useState("");
   const runStatusRef = useRef<RunStatus>(
     (initialRunStatus as RunStatus) || "running",
   );
@@ -276,6 +278,20 @@ export function AgentTimeline({
   useEffect(() => {
     onTitleChangeRef.current = onTitleChange;
   }, [onTitleChange]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const pending = readPendingAccess();
+      if (!pending) return;
+      if (pending.kind !== "continue" && pending.kind !== "follow-up") return;
+      if (!pending.returnTo.startsWith(`/projects/${projectId}`)) return;
+      if (pending.kind === "follow-up" && pending.prompt) {
+        setFollowUpSeed(pending.prompt);
+      }
+      writePendingAccess(null);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [projectId]);
 
   useEffect(() => {
     onRunStatusChangeRef.current?.(runStatus);
@@ -530,7 +546,10 @@ export function AgentTimeline({
   }, [runId]);
 
   const startNextRun = useCallback(
-    async (body?: { prompt: string }) => {
+    async (
+      body?: { prompt: string },
+      options?: { onDenial?: "settings" },
+    ) => {
       // Known limitation (REQ-9): starts a fresh run for this project;
       // it does not resume from an exact checkpoint.
       const stored = readByokSession();
@@ -550,8 +569,27 @@ export function AgentTimeline({
         messageZh?: string;
         label?: string;
         mode?: string;
+        code?: string;
+        replayAvailable?: boolean;
       };
       if (!response.ok || !data.runId) {
+        if (
+          options?.onDenial === "settings" &&
+          shouldOpenSettings({
+            code: data.code,
+            hasByokSession: Boolean(stored),
+          })
+        ) {
+          router.push(
+            stageSettingsVisit({
+              kind: body?.prompt ? "follow-up" : "continue",
+              prompt: body?.prompt,
+              replayAvailable: data.replayAvailable === true,
+              messageZh: data.messageZh,
+            }),
+          );
+          return;
+        }
         throw new Error(data.messageZh ?? "无法继续，请稍后重试");
       }
 
@@ -574,49 +612,14 @@ export function AgentTimeline({
       onRunIdChangeRef.current?.(data.runId);
       setRunId(data.runId);
     },
-    [projectId, runId, updateRunStatus],
+    [projectId, router, runId, updateRunStatus],
   );
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      const existing = readByokSession();
-      if (!existing) return;
-      if (existing.kind === "gemini") {
-        setByokDraft({
-          ...EMPTY_BYOK_DRAFT,
-          provider: "gemini",
-          apiKey: existing.apiKey,
-        });
-        return;
-      }
-      setByokDraft({
-        provider: "openai",
-        apiKey: existing.apiKey,
-        baseUrl: existing.baseUrl,
-        model: existing.model,
-      });
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, []);
-
-  const rejectIncompleteByok = () => {
-    if (!byokDraft.apiKey.trim()) return false;
-    if (draftCredentials(byokDraft)) {
-      writeByokSession(draftCredentials(byokDraft));
-      return false;
-    }
-    setErrorMessage(
-      "请完整填写你的 API Key。Gemini 只需密钥；OpenAI 兼容接口还需要 Base URL 和模型名。平台密钥不会被使用。",
-    );
-    return true;
-  };
-
   const handleContinue = async () => {
-    if (rejectIncompleteByok()) return;
     setContinuePending(true);
     setErrorMessage(null);
     try {
-      await startNextRun();
+      await startNextRun(undefined, { onDenial: "settings" });
     } catch (error) {
       setErrorMessage(
         error instanceof Error ? error.message : "网络异常，请检查连接后重试",
@@ -627,12 +630,11 @@ export function AgentTimeline({
   };
 
   const handleFollowUp = async (prompt: string) => {
-    if (rejectIncompleteByok()) return;
     setFollowUpPending(true);
     setErrorMessage(null);
     setAutoRepairBanner(null);
     try {
-      await startNextRun({ prompt });
+      await startNextRun({ prompt }, { onDenial: "settings" });
     } catch (error) {
       setErrorMessage(
         error instanceof Error ? error.message : "网络异常，请检查连接后重试",
@@ -782,25 +784,13 @@ export function AgentTimeline({
       ) : null}
 
       {allowFollowUp ? (
-        <>
-          <ModelAccessFields
-            mode="byok"
-            showModeToggle={false}
-            compact
-            draft={byokDraft}
-            onDraftChange={(next) => {
-              setByokDraft(next);
-              const credentials = draftCredentials(next);
-              if (credentials) writeByokSession(credentials);
-              else if (!next.apiKey.trim()) writeByokSession(null);
-            }}
-          />
-          <FollowUpForm
-            disabled={followUpDisabled}
-            pending={followUpPending}
-            onSubmit={handleFollowUp}
-          />
-        </>
+        <FollowUpForm
+          key={followUpSeed || "follow-up"}
+          initialPrompt={followUpSeed}
+          disabled={followUpDisabled}
+          pending={followUpPending}
+          onSubmit={handleFollowUp}
+        />
       ) : null}
     </aside>
   );

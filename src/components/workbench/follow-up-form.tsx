@@ -5,15 +5,17 @@ import { useState, type FormEvent } from "react";
 type FollowUpFormProps = {
   disabled: boolean;
   pending: boolean;
+  initialPrompt?: string;
   onSubmit: (prompt: string) => Promise<void> | void;
 };
 
 export function FollowUpForm({
   disabled,
   pending,
+  initialPrompt = "",
   onSubmit,
 }: FollowUpFormProps) {
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(initialPrompt);
   const trimmed = prompt.trim();
   const canSubmit = trimmed.length > 0 && !disabled && !pending;
 
